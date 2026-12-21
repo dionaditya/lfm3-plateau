@@ -6,6 +6,7 @@ import urllib.request
 from pathlib import Path
 
 from fastapi import FastAPI, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse
 
 BACKEND = os.environ.get("LFM3_BACKEND", "http://127.0.0.1:8830")
@@ -57,7 +58,8 @@ async def chat(request: Request):
         payload["max_tokens"] = int(max_tokens)
     t0 = time.time()
     try:
-        out = _post(f"{BACKEND}/v1/chat/completions", payload, timeout=3600)
+        # run_in_threadpool: never block the event loop on a (potentially very long) generation
+        out = await run_in_threadpool(_post, f"{BACKEND}/v1/chat/completions", payload, 3600)
     except Exception as e:
         return JSONResponse({"error": f"backend error: {e}"}, status_code=502)
     return {
