@@ -4,9 +4,10 @@ import threading
 import time
 
 import torch
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 from transformers import AutoModelForCausalLM, AutoTokenizer
+from transformers.cache_utils import DynamicCache
 
 from lfm3_plateau_graft import graft_plateau, load_plateau_state
 
@@ -82,6 +83,36 @@ def render_prompt(messages):
         return "\n".join(parts)
 
 
+PREFILL_CHUNK = int(os.environ.get("LFM3_PREFILL_CHUNK", "1024"))
+
+
+def _prefill(ids, cache):
+    """Forward the prompt in chunks. V100 has no flash-attention SDPA kernel and LFM3 passes
+    explicit masks, so a single 50k+ forward materialises a huge math-backend attention matrix
+    and OOMs; chunking bounds transient attention memory to ~chunk x full-kv."""
+    logits = None
+    for i in range(0, ids.shape[1], PREFILL_CHUNK):
+        out = model(ids[:, i:i + PREFILL_CHUNK], cache=cache, use_cache=True)
+        logits = out.logits[:, -1, :]
+    return logits
+
+
+def _sample_next(logits, temp, top_p):
+    if temp <= 0:
+        return logits.argmax(-1, keepdim=True)
+    probs = torch.softmax(logits.float() / temp, dim=-1)
+    if 0.0 < top_p < 1.0:
+        sorted_probs, sorted_idx = torch.sort(probs, dim=-1, descending=True)
+        cum = torch.cumsum(sorted_probs, dim=-1)
+        drop = cum > top_p
+        drop[..., 1:] = drop[..., :-1].clone()  # keep the first token that crosses top_p
+        drop[..., 0] = False
+        sorted_probs = sorted_probs.masked_fill(drop, 0.0)
+        sorted_probs = sorted_probs / sorted_probs.sum(dim=-1, keepdim=True)
+        probs = torch.zeros_like(probs).scatter_(-1, sorted_idx, sorted_probs)
+    return torch.multinomial(probs, num_samples=1)
+
+
 @app.post("/v1/chat/completions")
 def chat(req: ChatRequest):
     msgs = [m.model_dump() for m in req.messages]
@@ -89,6 +120,8 @@ def chat(req: ChatRequest):
     ids = tok(prompt, add_special_tokens=False, return_tensors="pt")["input_ids"]
     if ids.shape[1] > MAX_PROMPT_TOKENS:
         ids = ids[:, -MAX_PROMPT_TOKENS:]
+    if ids.shape[1] == 0:
+        raise HTTPException(status_code=400, detail="empty prompt after tokenization")
     ids = ids.to("cuda")
     remaining = max(1, CONTEXT_WINDOW - int(ids.shape[1]))
     if req.max_tokens is not None:
@@ -97,25 +130,30 @@ def chat(req: ChatRequest):
         max_new = min(remaining, MAX_NEW_TOKENS)  # full generation until EOS or window end
     temp = float(req.temperature if req.temperature is not None else 0.7)
     top_p = float(req.top_p if req.top_p is not None else 0.9)
-    gen_kwargs = dict(input_ids=ids, max_new_tokens=max_new, pad_token_id=tok.pad_token_id, eos_token_id=tok.eos_token_id, use_cache=True)
-    if temp > 0:
-        gen_kwargs.update(do_sample=True, temperature=temp, top_p=top_p)
-    else:
-        gen_kwargs.update(do_sample=False)
     t0 = time.time()
     with _lock:
         with torch.no_grad():
-            out = model.generate(**gen_kwargs)
+            cache = DynamicCache(config=model.config)
+            logits = _prefill(ids, cache)
+            new_tokens = []
+            cur = logits
+            for _ in range(max_new):
+                nxt = _sample_next(cur, temp, top_p)
+                new_tokens.append(nxt)
+                if int(nxt[0, 0]) == tok.eos_token_id:
+                    break
+                cur = model(nxt, cache=cache, use_cache=True).logits[:, -1, :]
+    new_ids = torch.cat(new_tokens, dim=-1)
     dt = time.time() - t0
-    new_ids = out[0][ids.shape[1]:]
     text = tok.decode(new_ids, skip_special_tokens=True)
-    n_new = int(new_ids.shape[0])
+    n_new = int(new_ids.shape[1])
+    hit_eos = int(new_ids[0, -1]) == tok.eos_token_id
     return {
         "id": f"chatcmpl-{int(time.time()*1000)}",
         "object": "chat.completion",
         "created": int(time.time()),
         "model": MODEL_NAME,
-        "choices": [{"index": 0, "message": {"role": "assistant", "content": text}, "finish_reason": "stop"}],
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": text}, "finish_reason": "stop" if hit_eos else "length"}],
         "usage": {"prompt_tokens": int(ids.shape[1]), "completion_tokens": n_new, "total_tokens": int(ids.shape[1]) + n_new},
         "timings": {"elapsed_s": round(dt, 2), "tokens_per_s": round(n_new / max(dt, 1e-6), 1)},
     }
