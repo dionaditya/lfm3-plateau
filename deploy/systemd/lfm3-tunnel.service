@@ -1,0 +1,12 @@
+[Unit]
+Description=SSH tunnel to LFM3 GPU inference (127.0.0.1:8830 -> GPU box 8000)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -o StrictHostKeyChecking=no -i /root/.ssh/id_ed25519 -L 127.0.0.1:8830:127.0.0.1:8000 riftuser@185.165.50.63
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

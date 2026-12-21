@@ -1,0 +1,14 @@
+[Unit]
+Description=LFM3 Plateau chat wrapper (qilion.web.id)
+After=network-online.target lfm3-tunnel.service
+Wants=lfm3-tunnel.service
+
+[Service]
+User=root
+WorkingDirectory=/root/plateau-lfm3-web
+ExecStart=/root/.venvs/tts/bin/uvicorn app:app --host 127.0.0.1 --port 8820 --workers 1
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
