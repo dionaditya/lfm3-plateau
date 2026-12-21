@@ -159,7 +159,8 @@ async function send() {
     });
     const d = await r.json();
     if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
-    bubble.textContent = d.reply || '(empty response)';
+    const replyText = Array.isArray(d.reply) ? d.reply.join('') : (d.reply || '');
+    bubble.textContent = replyText || '(empty response)';
     const secs = ((performance.now() - t0) / 1000).toFixed(1);
     const meta = document.createElement('div');
     meta.className = 'meta';
@@ -167,7 +168,7 @@ async function send() {
     const t = d.timings || {};
     meta.textContent = `${u.prompt_tokens || '?'} in · ${u.completion_tokens || '?'} out · ${secs}s` + (t.tokens_per_s ? ` · ${t.tokens_per_s} tok/s` : '');
     bubble.appendChild(meta);
-    history.push({role: 'assistant', content: d.reply || ''});
+    history.push({role: 'assistant', content: replyText});
     if (history.length > 12) history = history.slice(-12);
   } catch (e) {
     bubble.textContent = 'Error: ' + e.message;

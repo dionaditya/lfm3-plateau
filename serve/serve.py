@@ -143,11 +143,11 @@ def chat(req: ChatRequest):
                 if int(nxt[0, 0]) == tok.eos_token_id:
                     break
                 cur = model(nxt, cache=cache, use_cache=True).logits[:, -1, :]
-    new_ids = torch.cat(new_tokens, dim=-1)
+    new_ids = torch.cat(new_tokens, dim=-1)[0]  # 1-D: tok.decode() returns a list for 2-D input
     dt = time.time() - t0
     text = tok.decode(new_ids, skip_special_tokens=True)
-    n_new = int(new_ids.shape[1])
-    hit_eos = int(new_ids[0, -1]) == tok.eos_token_id
+    n_new = int(new_ids.shape[0])
+    hit_eos = int(new_ids[-1]) == tok.eos_token_id
     return {
         "id": f"chatcmpl-{int(time.time()*1000)}",
         "object": "chat.completion",

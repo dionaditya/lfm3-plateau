@@ -46,6 +46,16 @@ async def chat(request: Request):
     messages = body.get("messages") or []
     if not messages:
         return JSONResponse({"error": "messages required"}, status_code=400)
+    # normalize: clients may carry content as a list of parts; the backend expects strings
+    clean = []
+    for m in messages:
+        if not isinstance(m, dict) or "role" not in m:
+            continue
+        c = m.get("content", "")
+        if isinstance(c, list):
+            c = "".join(str(x) for x in c)
+        clean.append({"role": str(m["role"]), "content": str(c)})
+    messages = clean
     temperature = float(body.get("temperature") if body.get("temperature") is not None else 0.7)
     payload = {
         "model": "lfm3-1.7b-plateau-lora-longctx",
