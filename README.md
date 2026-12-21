@@ -25,7 +25,11 @@ train/
   probe_datasets.py, probe_ref.py   dataset/reference probes
 
 serve/
-  serve.py                   OpenAI-compatible FastAPI server (runs on the GPU box, :8000)
+  serve.py                   OpenAI-compatible FastAPI server (CUDA / MPS / CPU)
+  engine.py                  generation loop (chunked prefill + manual sampling)
+  loader.py                  device-agnostic model loader (base + graft + adapter)
+  chat.py                    interactive terminal chat
+  mac_setup.sh               one-shot Apple Silicon (MPS) / CPU setup
   app.py                     host-side chat UI + proxy (nginx -> :8820)
   index.html                 chat frontend (Max selector defaults to "Full (until stop)")
   upload_hf.py               pushes adapter + plateau state + model card to HF
@@ -83,6 +87,24 @@ Context-window knobs (env on `lfm3-serve`): `LFM3_CONTEXT_WINDOW` (default 65536
 `LFM3_MAX_PROMPT_TOKENS`, `LFM3_MAX_NEW_TOKENS`. A request without `max_tokens`
 generates until EOS or the end of the remaining window; an explicit `max_tokens`
 is honored up to the remaining window.
+
+## Run locally on a Mac (Apple Silicon / MPS)
+
+```bash
+git clone https://github.com/dionaditya/lfm3-plateau.git
+cd lfm3-plateau/serve
+chmod +x mac_setup.sh && ./mac_setup.sh      # venv + deps + adapter (~710 MB) from HF
+source .venv/bin/activate
+python chat.py                               # interactive terminal chat
+# or an OpenAI-compatible server on http://127.0.0.1:8000:
+uvicorn serve:app --host 127.0.0.1 --port 8000
+```
+
+- First run downloads the base model (~3.8 GB) from `summerAIO/Diffusion-LFM3-1.7B-pre`.
+- Device auto-detects: CUDA > Apple MPS > CPU (`LFM3_DEVICE` overrides; `LFM3_DTYPE=float32` if MPS fp16 misbehaves).
+- On a Mac Triton is unavailable, so the Plateau scan uses the pure-PyTorch loop (same math, slower prefill). Decode on M-series is memory-bandwidth bound; 16 GB unified memory is recommended, 8 GB works for short prompts.
+- Default context window is 65536; lower it for speed on a laptop: `LFM3_CONTEXT_WINDOW=8192 python chat.py`. `LFM3_PREFILL_CHUNK` (default 512 on MPS) bounds transient attention memory.
+- Adapter can also be fetched straight from HF: `serve/lfm3-plateau-lora-long` is a snapshot of `dionaditya/lfm3-1.7b-plateau-lora-longctx` (includes `plateau_state.pt`, which is required).
 
 ## Verify
 

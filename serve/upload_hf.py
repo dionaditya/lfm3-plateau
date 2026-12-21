@@ -105,6 +105,7 @@ train_args.json
 tokenizer.json / tokenizer_config.json / chat_template.jinja
 train_long.log
 code/                       # training + graft code (Triton scan included)
+serve/                      # inference server, engine, loader, CLI chat, mac_setup.sh
 ```
 
 ## Usage
@@ -134,6 +135,23 @@ print(tok.decode(out[0][ids["input_ids"].shape[1]:], skip_special_tokens=True))
 
 The plateau branch is required — loading the adapter without `graft_plateau` + `plateau_state.pt`
 drops the recurrent mixer and changes the model.
+
+### Run locally on a Mac (Apple Silicon / CPU)
+
+The repo ships a device-agnostic serving stack under `serve/` (CUDA, Apple MPS or CPU):
+
+```bash
+cd serve
+chmod +x mac_setup.sh && ./mac_setup.sh   # venv + deps + downloads this adapter
+source .venv/bin/activate
+python chat.py                            # terminal chat
+uvicorn serve:app --host 127.0.0.1 --port 8000   # OpenAI-compatible API
+```
+
+On macOS Triton is unavailable, so the Plateau scan uses the pure-PyTorch loop — same math,
+slower prefill. Device auto-detects CUDA > MPS > CPU (`LFM3_DEVICE` overrides; `LFM3_DTYPE=float32`
+if MPS fp16 misbehaves). Lower `LFM3_CONTEXT_WINDOW` (e.g. 8192) for laptop speed. 16 GB unified
+memory is recommended.
 """
 
 CARD.write_text(card)
@@ -143,14 +161,24 @@ api = HfApi(token=TOKEN)
 api.create_repo(REPO, repo_type="model", private=False, exist_ok=True)
 print("repo ready", flush=True)
 
-api.upload_folder(folder_path=str(ADAPTER), repo_id=REPO, repo_type="model",
-                  commit_message="Upload LoRA adapter, plateau state, tokenizer")
-print("adapter uploaded", flush=True)
+if ADAPTER.exists() and not os.environ.get("SKIP_ADAPTER"):
+    api.upload_folder(folder_path=str(ADAPTER), repo_id=REPO, repo_type="model",
+                      commit_message="Upload LoRA adapter, plateau state, tokenizer")
+    print("adapter uploaded", flush=True)
+else:
+    print("adapter upload skipped", flush=True)
 
 if CODE.exists():
     api.upload_folder(folder_path=str(CODE), path_in_repo="code", repo_id=REPO, repo_type="model",
                       allow_patterns=["*.py"], commit_message="Add training and graft code")
     print("code uploaded", flush=True)
+
+SERVE = Path(__file__).resolve().parent
+if SERVE.exists():
+    api.upload_folder(folder_path=str(SERVE), path_in_repo="serve", repo_id=REPO, repo_type="model",
+                      allow_patterns=["*.py", "mac_setup.sh"], ignore_patterns=["__pycache__/*"],
+                      commit_message="Add serving stack (CUDA/MPS/CPU)")
+    print("serve uploaded", flush=True)
 
 if LOG.exists():
     api.upload_file(path_or_fileobj=str(LOG), path_in_repo="train_long.log", repo_id=REPO,
